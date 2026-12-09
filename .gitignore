@@ -1,0 +1,9 @@
+Manifest.toml
+test/Manifest.toml
+test/.CondaPkg/
+.CondaPkg/
+*.jl.*.cov
+*.jl.cov
+*.jl.mem
+docs/build/
+.DS_Store
