@@ -201,6 +201,12 @@ end
         alloc_f = @allocated ws(one(T), nothing, L)
         @test alloc_fg == 0
         @test alloc_f == 0
+
+        # Large scale stresses exp(-d^2) underflow: confirm zero subnormals in P
+        ws(one(T), G, L .* T(12))
+        n_sub = count(x -> !iszero(x) && abs(x) < floatmin(T), ws.P)
+        @test n_sub == 0
+        @test all(isfinite, G)
     end
 
     @testset "Invariants & Float64/Float32 support ($T)" for T in (Float64, Float32)

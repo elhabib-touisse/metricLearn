@@ -8,6 +8,9 @@ on:
     tags: ["*"]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -16,6 +19,9 @@ jobs:
   test:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      JULIA_CONDAPKG_VERBOSITY: "1"
     strategy:
       fail-fast: false
       matrix:

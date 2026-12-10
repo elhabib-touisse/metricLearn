@@ -1,6 +1,8 @@
 Manifest.toml
 test/Manifest.toml
 test/.CondaPkg/
+benchmark/Manifest.toml
+benchmark/.CondaPkg/
 .CondaPkg/
 *.jl.*.cov
 *.jl.cov

@@ -320,14 +320,12 @@ function (ws::_NCAWorkspace{T})(
 
         denom = zero(T)
         for k in 1:n
-            if k == i
-                P[k, i] = zero(T)
-            else
-                Δ = m_i - D2[k, i]
-                e = Δ < exp_cutoff ? zero(T) : exp(Δ)
-                P[k, i] = e
-                denom += e
-            end
+            Δ = m_i - D2[k, i]
+            # Branchless anti-subnormal clamp avoids branch-misprediction stalls
+            # when ~50% of entries fall below exp_cutoff (notably in Float32).
+            e = ifelse((k == i) | (Δ < exp_cutoff), zero(T), exp(max(Δ, exp_cutoff)))
+            P[k, i] = e
+            denom += e
         end
 
         inv_denom = inv(denom)

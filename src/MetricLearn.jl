@@ -35,7 +35,8 @@ export AbstractMetricLearner,
     project_psd,
     components_from_metric,
     generate_pair_constraints,
-    validate_constraints
+    validate_constraints,
+    mlj_model
 
 include("psd.jl")
 include("api.jl")

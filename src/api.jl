@@ -128,3 +128,18 @@ function pairwise_distance(
     ZY = transform(model, Y)
     return Distances.pairwise(Euclidean(), ZX, ZY; dims=2)
 end
+
+"""
+    mlj_model(learner::AbstractMetricLearner)
+
+Wrap a native `MetricLearn` learner into its corresponding `MLJModelInterface` model
+(`Unsupervised` for `Covariance`, `Supervised` for `ITML`, `NCA`, `LMNN`, `MLKR`, `LFDA`).
+
+Requires the optional `MetricLearnMLJExt` package extension to be loaded via
+`using MLJModelInterface, Tables` (or `using MLJ`).
+"""
+function mlj_model(::AbstractMetricLearner)
+    throw(ArgumentError(
+        "The MLJ extension is not loaded. Run `using MLJModelInterface, Tables` (or `using MLJ`) first.",
+    ))
+end
