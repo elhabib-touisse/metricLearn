@@ -369,6 +369,8 @@ end
         pairs_dup = [(1, 2), (1, 3), (2, 4), (3, 4)]
         y_dup = [1, -1, -1, 1]
         m_dup = fit(ITML(; bounds=(0.5, 5.0)), X_dup, pairs_dup, y_dup)
+        @test pairwise_distance(m_dup, X_dup)[1, 2] == 0.0
+        @test pairwise_distance(m_dup, X_dup, X_dup)[1, 2] == 0.0
         check_itml_invariants(m_dup, X_dup)
 
         # Singular prior with dissimilar pair v ∈ ker(M0) (even when p has +1e-17 roundoff)

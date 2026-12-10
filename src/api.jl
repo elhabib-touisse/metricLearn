@@ -116,7 +116,8 @@ to guarantee non-negativity and numerical stability for low-rank or singular met
 """
 function pairwise_distance(model::AbstractMetricModel, X::AbstractMatrix)
     Z = transform(model, X)
-    return Distances.pairwise(Euclidean(), Z; dims=2)
+    D = Distances.pairwise(Euclidean(), Z; dims=2)
+    return _zero_identical_column_distances!(D, Z, Z)
 end
 
 function pairwise_distance(
@@ -126,5 +127,15 @@ function pairwise_distance(
 )
     ZX = transform(model, X)
     ZY = transform(model, Y)
-    return Distances.pairwise(Euclidean(), ZX, ZY; dims=2)
+    D = Distances.pairwise(Euclidean(), ZX, ZY; dims=2)
+    return _zero_identical_column_distances!(D, ZX, ZY)
+end
+
+function _zero_identical_column_distances!(D, X, Y)
+    @inbounds for j in axes(Y, 2), i in axes(X, 2)
+        if view(X, :, i) == view(Y, :, j)
+            D[i, j] = zero(eltype(D))
+        end
+    end
+    return D
 end
