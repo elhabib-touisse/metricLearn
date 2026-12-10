@@ -94,5 +94,34 @@ end
         @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_recompute_GM!(ws_lmnn, T(0.5), ws_lmnn.tcount_a, ws_lmnn.icount_a)))
         @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_update_GM_incremental!(ws_lmnn, T(0.5), ws_lmnn.tcount_a, ws_lmnn.tcount_b, ws_lmnn.icount_a, ws_lmnn.icount_b)))
         @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_optimize!(L_lmnn, ws_lmnn, T(0.5), T(1e-5), 5, 10, T(1e-3))))
+
+        # MLKR (fit full-rank, low-rank, custom init, and fg! workspace)
+        y_reg = randn(rng, T, 25)
+        mlkr_full = MLKR(; init=:auto, max_iter=10, tol=T(1e-4), rng=MersenneTwister(108))
+        mlkr_low = MLKR(; n_components=2, init=:auto, max_iter=10, tol=T(1e-4), rng=MersenneTwister(109))
+        mlkr_custom = MLKR(; init=L0_nca, max_iter=10, tol=T(1e-4))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(mlkr_full, X, y_reg)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(mlkr_low, X, y_reg)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(mlkr_custom, X, y_reg)))
+
+        Xc_mlkr = MetricLearn._center_matrix(X, T)
+        yc_mlkr = MetricLearn._center_vector(y_reg, T)
+        ws_mlkr = MetricLearn._MLKRWorkspace(Xc_mlkr, yc_mlkr, 2)
+        G_mlkr = similar(L0_nca)
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) ws_mlkr(one(T), G_mlkr, L0_nca)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) ws_mlkr(one(T), nothing, L0_nca)))
+
+        # LFDA (fit for all 3 embedding types + internal scatter & GEVP kernels)
+        for emb in (:weighted, :orthonormalized, :plain)
+            lfda_full = LFDA(; k=3, embedding_type=emb)
+            lfda_low = LFDA(; n_components=2, k=3, embedding_type=emb)
+            @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(lfda_full, X_lmnn, y_lmnn)))
+            @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(lfda_low, X_lmnn, y_lmnn)))
+        end
+        Sw_lfda, Sb_lfda = MetricLearn._lfda_scatter_matrices(Xc_lmnn, cids_lmnn, nc_lmnn, 3)
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lfda_scatter_matrices(Xc_lmnn, cids_lmnn, nc_lmnn, 3)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lfda_solve_gevp(Sw_lfda, Sb_lfda, 2, :weighted)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lfda_solve_gevp(Sw_lfda, Sb_lfda, 2, :orthonormalized)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lfda_solve_gevp(Sw_lfda, Sb_lfda, 2, :plain)))
     end
 end

@@ -263,5 +263,61 @@ function _init_linear_matrix(
     return L0
 end
 
+# Unsupervised / regression linear initialization (used by MLKR; rejects :lda)
+function _init_linear_matrix(
+    init::Symbol,
+    Xc::Matrix{T},
+    r::Int,
+    rng::AbstractRNG,
+)::Matrix{T} where {T<:AbstractFloat}
+    d, n = size(Xc)
+    if init === :lda
+        throw(ArgumentError(
+            "init = :lda requires discrete class labels and is not supported for continuous targets. Use :auto, :identity, :pca, :random, or a custom matrix.",
+        ))
+    end
+    mode = if init === :auto
+        r < min(d, n) ? :pca : :identity
+    else
+        init
+    end
+
+    if mode === :identity
+        return _init_identity(r, d, T)
+    elseif mode === :pca
+        return _init_pca(Xc, r)
+    elseif mode === :random
+        scale = inv(sqrt(T(d)))
+        L0 = randn(rng, T, r, d)
+        rmul!(L0, scale)
+        return L0
+    else
+        throw(ArgumentError(
+            "Unknown init :$init. Expected :auto, :identity, :pca, :random, or a matrix.",
+        ))
+    end
+end
+
+function _init_linear_matrix(
+    init::AbstractMatrix{<:Real},
+    Xc::Matrix{T},
+    r::Int,
+    ::AbstractRNG,
+)::Matrix{T} where {T<:AbstractFloat}
+    d = size(Xc, 1)
+    if size(init, 1) != r || size(init, 2) != d
+        throw(DimensionMismatch(
+            "init matrix has size $(size(init)), expected ($r, $d).",
+        ))
+    end
+    L0 = Matrix{T}(undef, r, d)
+    @inbounds for j in 1:d
+        for i in 1:r
+            L0[i, j] = T(init[i, j])
+        end
+    end
+    return L0
+end
+
 # Backward-compatible internal alias used by NCA tests
 const _init_nca_matrix = _init_linear_matrix

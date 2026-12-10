@@ -583,4 +583,167 @@ using MetricLearn
             assert_lmnn_parity(X, X_test, y, L0_full; regularization=0.8, max_iter=800)
         end
     end
+
+    @testset "MLKR parity (same init = L0)" begin
+        function eval_mlkr_loss(L::Matrix{Float64}, X::Matrix{Float64}, y::Vector{Float64})
+            Xc = MetricLearn._center_matrix(X, Float64)
+            yc = MetricLearn._center_vector(y, Float64)
+            ws = MetricLearn._MLKRWorkspace(Xc, yc, size(L, 1))
+            return ws(1.0, nothing, L)
+        end
+
+        function assert_mlkr_parity(
+            X_jl::Matrix{Float64},
+            X_test_jl::Matrix{Float64},
+            y_jl::Vector{Float64},
+            L0_jl::Matrix{Float64};
+            max_iter::Int=1000,
+            tol::Float64=1e-9,
+            rtol_loss::Float64=1e-9,
+            rtol_M::Float64=2e-5,
+            atol_M::Float64=2e-5,
+        )
+            r, _ = size(L0_jl)
+            X_py = np.ascontiguousarray(permutedims(X_jl))
+            X_test_py = np.ascontiguousarray(permutedims(X_test_jl))
+            y_py = np.asarray(y_jl, dtype=np.float64)
+            L0_py = np.ascontiguousarray(L0_jl)
+
+            model_jl = fit(
+                MLKR(; n_components=r, init=L0_jl, max_iter=max_iter, tol=tol),
+                X_jl,
+                y_jl,
+            )
+            model_py = ml.MLKR(; n_components=r, init=L0_py, max_iter=max_iter, tol=tol)
+            model_py.fit(X_py, y_py)
+
+            L_jl = components(model_jl)
+            L_py = pyconvert(Matrix{Float64}, model_py.components_)
+            @test size(L_jl) == size(L_py)
+
+            loss_jl = eval_mlkr_loss(L_jl, X_jl, y_jl)
+            loss_py = eval_mlkr_loss(L_py, X_jl, y_jl)
+            @test isapprox(model_jl.objective, loss_jl; rtol=1e-12, atol=1e-12)
+            @test isapprox(loss_jl, loss_py; rtol=rtol_loss, atol=1e-9)
+
+            M_jl = Matrix(mahalanobis_matrix(model_jl))
+            M_py = pyconvert(Matrix{Float64}, model_py.get_mahalanobis_matrix())
+            @test size(M_jl) == size(M_py)
+            @test isapprox(M_jl, M_py; rtol=rtol_M, atol=atol_M)
+
+            D_jl = pairwise_distance(model_jl, X_test_jl)
+            Z_test_py = model_py.transform(X_test_py)
+            D_py = pyconvert(
+                Matrix{Float64},
+                scipy_dist.cdist(Z_test_py, Z_test_py, metric="euclidean"),
+            )
+            @test isapprox(D_jl, D_py; rtol=rtol_M, atol=atol_M)
+        end
+
+        mlkr_rng = MersenneTwister(9093)
+        d, n = 4, 80
+        X = randn(mlkr_rng, d, n)
+        y = vec(1.2 .* X[1, :] .+ 0.5 .* X[2, :] .+ 1.0 .* randn(mlkr_rng, n))
+        X_test = randn(mlkr_rng, d, 12)
+
+        @testset "Full-rank MLKR (r = d)" begin
+            L0_full = 0.3 .* Matrix{Float64}(I, d, d)
+            assert_mlkr_parity(X, X_test, y, L0_full)
+        end
+
+        @testset "Low-rank MLKR (n_components = 2)" begin
+            L0_low = 0.3 .* [1.0 0.0 0.0 0.0; 0.0 1.0 0.0 0.0]
+            assert_mlkr_parity(X, X_test, y, L0_low)
+        end
+    end
+
+    @testset "LFDA functional parity & upstream-defect verification (metric_learn 0.7.0)" begin
+        # Note: As documented in NOTES.md and src/algorithms/lfda.jl, black-box invariance
+        # testing shows metric_learn.LFDA 0.7.0 violates sample-permutation invariance
+        # (changing M by ~26%-38% on Iris under row permutation), clamps k to n_features - 1,
+        # and shifts Sb by +2*Sw. MetricLearn.LFDA strictly implements Sugiyama (JMLR 2007)
+        # (verified to 1e-12 in test_lfda.jl). Here we verify functional parity across all
+        # 3 embedding types (full-rank and n_components = 2) and explicitly guard the
+        # upstream invariance divergence.
+        sk_datasets = pyimport("sklearn.datasets")
+        iris = sk_datasets.load_iris()
+        X_ir_py = pyconvert(Matrix{Float64}, iris["data"]) # (150, 4)
+        y_ir = pyconvert(Vector{Int}, iris["target"]) .+ 1
+        X_ir = Matrix(permutedims(X_ir_py)) # (4, 150)
+
+        # Split deterministically into train (105) / test (45)
+        perm_split = randperm(MersenneTwister(2025), 150)
+        tr_idx = perm_split[1:105]
+        te_idx = perm_split[106:150]
+        X_tr, y_tr = X_ir[:, tr_idx], y_ir[tr_idx]
+        X_te, y_te = X_ir[:, te_idx], y_ir[te_idx]
+        X_tr_py = np.ascontiguousarray(permutedims(X_tr))
+        X_te_py = np.ascontiguousarray(permutedims(X_te))
+        y_tr_py = np.asarray(y_tr, dtype=np.int64)
+
+        function knn1_acc_lfda(D_cross, y_train, y_test)
+            ok = 0
+            for j in eachindex(y_test)
+                _, idx = findmin(@view D_cross[:, j])
+                ok += (y_train[idx] == y_test[j])
+            end
+            return ok / length(y_test)
+        end
+
+        for (emb_sym, emb_str) in [
+            (:weighted, "weighted"),
+            (:orthonormalized, "orthonormalized"),
+            (:plain, "plain"),
+        ]
+            for r in (2, 4)
+                m_jl = fit(LFDA(; n_components=r, k=2, embedding_type=emb_sym), X_tr, y_tr)
+                m_py = ml.LFDA(; n_components=r, k=2, embedding_type=emb_str)
+                m_py.fit(X_tr_py, y_tr_py)
+
+                L_jl = components(m_jl)
+                L_py = pyconvert(Matrix{Float64}, m_py.components_)
+                @test size(L_jl) == size(L_py) == (r, 4)
+                @test all(isfinite, L_jl)
+
+                if emb_sym === :orthonormalized
+                    @test isapprox(L_jl * L_jl', Matrix{Float64}(I, r, r); rtol=1e-11, atol=1e-11)
+                    @test isapprox(L_py * L_py', Matrix{Float64}(I, r, r); rtol=1e-11, atol=1e-11)
+                end
+
+                # Both Julia and Python achieve strong 1-NN accuracy on Iris
+                D_jl = pairwise_distance(m_jl, X_tr, X_te)
+                Z_tr_py = m_py.transform(X_tr_py)
+                Z_te_py = m_py.transform(X_te_py)
+                D_py = pyconvert(
+                    Matrix{Float64},
+                    scipy_dist.cdist(Z_tr_py, Z_te_py, metric="euclidean"),
+                )
+                acc_jl = knn1_acc_lfda(D_jl, y_tr, y_te)
+                acc_py = knn1_acc_lfda(D_py, y_tr, y_te)
+                @test acc_jl >= 0.90
+                @test acc_py >= 0.85
+                @test acc_jl >= acc_py - 0.05
+            end
+        end
+
+        # Verify MetricLearn.LFDA is strictly sample-permutation invariant on Iris,
+        # while confirming metric_learn.LFDA 0.7.0 exhibits the documented upstream defect.
+        perm_ir = randperm(MersenneTwister(42), 150)
+        for (emb_sym, emb_str) in [
+            (:weighted, "weighted"),
+            (:orthonormalized, "orthonormalized"),
+            (:plain, "plain"),
+        ]
+            M_jl_1 = Matrix(mahalanobis_matrix(fit(LFDA(; n_components=2, k=2, embedding_type=emb_sym), X_ir, y_ir)))
+            M_jl_2 = Matrix(mahalanobis_matrix(fit(LFDA(; n_components=2, k=2, embedding_type=emb_sym), X_ir[:, perm_ir], y_ir[perm_ir])))
+            @test isapprox(M_jl_1, M_jl_2; rtol=1e-12, atol=1e-12)
+
+            m_py_1 = ml.LFDA(; n_components=2, k=2, embedding_type=emb_str).fit(np.ascontiguousarray(X_ir_py), np.asarray(y_ir, dtype=np.int64))
+            m_py_2 = ml.LFDA(; n_components=2, k=2, embedding_type=emb_str).fit(np.ascontiguousarray(X_ir_py[perm_ir, :]), np.asarray(y_ir[perm_ir], dtype=np.int64))
+            M_py_1 = pyconvert(Matrix{Float64}, m_py_1.get_mahalanobis_matrix())
+            M_py_2 = pyconvert(Matrix{Float64}, m_py_2.get_mahalanobis_matrix())
+            # Upstream metric-learn 0.7.0 changes M by > 20% under row permutation:
+            @test norm(M_py_1 - M_py_2) / norm(M_py_1) > 0.1
+        end
+    end
 end

@@ -1,6 +1,6 @@
 module MetricLearn
 
-using LinearAlgebra: LinearAlgebra, BLAS, Symmetric, dot, eigen, eigvals, mul!, rmul!, svd, svd!
+using LinearAlgebra: LinearAlgebra, BLAS, Symmetric, dot, eigen, eigvals, mul!, qr, rmul!, svd, svd!
 using Statistics: Statistics
 using Random: Random, AbstractRNG
 using Distances: Distances, Euclidean, Mahalanobis, SqMahalanobis
@@ -19,6 +19,10 @@ export AbstractMetricLearner,
     NCAModel,
     LMNN,
     LMNNModel,
+    MLKR,
+    MLKRModel,
+    LFDA,
+    LFDAModel,
     fit,
     components,
     mahalanobis_matrix,
@@ -41,5 +45,7 @@ include("algorithms/covariance.jl")
 include("algorithms/itml.jl")
 include("algorithms/nca.jl")
 include("algorithms/lmnn.jl")
+include("algorithms/mlkr.jl")
+include("algorithms/lfda.jl")
 
 end # module MetricLearn
