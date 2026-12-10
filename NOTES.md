@@ -16,9 +16,10 @@ and verified divergences between `MetricLearn.jl` and the Python reference oracl
 - **PSD hygiene**: all returned Mahalanobis matrices are exact `Symmetric{T, Matrix{T}}`
   with identical upper/lower backing triangles; spectral extraction truncates negative
   numerical eigenvalues via `max(λ, zero(T))`.
-- **Pairwise distances**: `pairwise_distance(model, X)` evaluates
-  `Distances.pairwise(Euclidean(), transform(model, X); dims=2)` to avoid small negative
-  quadratic forms on low-rank metrics.
+- **Pairwise distances**: `pairwise_distance(model, X)` (and two-matrix `pairwise_distance(model, X, Y)`) evaluates
+  `Distances.pairwise(Euclidean(sqrt(eps(T))), ...; dims=2)` to avoid small negative
+  quadratic forms on low-rank metrics and eliminate `O(sqrt(eps(T)))` Gram cancellation
+  on identical or nearly identical pairs across FMA/BLAS architectures.
 
 ---
 

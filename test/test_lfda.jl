@@ -100,7 +100,7 @@ function check_lfda_invariants(model::LFDAModel{T}, X::AbstractMatrix{T}, r::Int
     @test isapprox(Z, L * X; rtol=rtol, atol=atol)
 
     D = pairwise_distance(model, X)
-    D_ref = Distances.pairwise(Euclidean(), Z; dims=2)
+    D_ref = Distances.pairwise(Euclidean(sqrt(eps(T))), Z; dims=2)
     @test isapprox(D, D_ref; rtol=rtol, atol=atol)
 
     m_dist = metric(model)

@@ -23,7 +23,7 @@ Common interface:
 - [`metric`](@ref)`(model)` — `Distances.Mahalanobis(Matrix(mahalanobis_matrix(model)); skipchecks=true)`
 - [`sqmetric`](@ref)`(model)` — `Distances.SqMahalanobis(Matrix(mahalanobis_matrix(model)); skipchecks=true)`
 - [`transform`](@ref)`(model, X)` — projected observations `L * X` of size `(r, n)`
-- [`pairwise_distance`](@ref)`(model, X)` — pairwise Mahalanobis distances via `Distances.pairwise(Euclidean(), transform(model, X); dims=2)`
+- [`pairwise_distance`](@ref)`(model, X)` — pairwise Mahalanobis distances via `Distances.pairwise(Euclidean(sqrt(eps(T))), transform(model, X); dims=2)`
 """
 abstract type AbstractMetricModel end
 
@@ -111,12 +111,15 @@ end
 Compute the pairwise Mahalanobis distances between column observations of `X` (size `(d, n)`),
 or between columns of `X` (`(d, n)`) and `Y` (`(d, m)`).
 
-Distances are evaluated via `Distances.pairwise(Euclidean(), transform(model, X); dims=2)`
-to guarantee non-negativity and numerical stability for low-rank or singular metrics.
+Distances are evaluated via `Distances.pairwise(Euclidean(sqrt(eps(T))), transform(model, X); dims=2)`
+(and likewise for two-matrix cross-distances) to guarantee non-negativity, numerical stability
+for low-rank or singular metrics, and exact zero distances without Gram cancellation on
+identical or nearly identical observations across BLAS/SIMD architectures.
 """
 function pairwise_distance(model::AbstractMetricModel, X::AbstractMatrix)
     Z = transform(model, X)
-    return Distances.pairwise(Euclidean(), Z; dims=2)
+    T = float(eltype(Z))
+    return Distances.pairwise(Euclidean(sqrt(eps(T))), Z; dims=2)
 end
 
 function pairwise_distance(
@@ -126,7 +129,8 @@ function pairwise_distance(
 )
     ZX = transform(model, X)
     ZY = transform(model, Y)
-    return Distances.pairwise(Euclidean(), ZX, ZY; dims=2)
+    T = float(promote_type(eltype(ZX), eltype(ZY)))
+    return Distances.pairwise(Euclidean(sqrt(eps(T))), ZX, ZY; dims=2)
 end
 
 """

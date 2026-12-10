@@ -81,19 +81,15 @@ function check_metric_invariants(
         end
     end
 
-    # Two-matrix pairwise_distance (note: Euclidean() on identical columns via
-    # two-arg Gram formula sqrt(max(‖a‖² + ‖b‖² - 2 a·b, 0)) has O(sqrt(eps(T))*‖a‖)
-    # roundoff at distance 0 in Float32 for large d)
+    # Two-matrix pairwise_distance (verifies exact zero on overlapping identical columns)
     if n >= 3
         X1 = X[:, 1:2]
         X2 = X[:, 2:min(n, 5)]
         D12 = @inferred pairwise_distance(model, X1, X2)
         @test D12 isa Matrix{T}
         @test size(D12) == (size(X1, 2), size(X2, 2))
-        D_sub = D[1:2, 2:min(n, 5)]
-        atol_d12 = T === Float64 ? atol : max(atol, sqrt(eps(T)) * max(one(T), maximum(D)))
-        @test isapprox(D12 .^ 2, D_sub .^ 2; rtol=rtol, atol=atol * max(one(T), maximum(D)^2))
-        @test isapprox(D12, D_sub; rtol=rtol, atol=atol_d12)
+        @test D12[2, 1] == zero(T)
+        @test isapprox(D12, D[1:2, 2:min(n, 5)]; rtol=rtol, atol=atol)
     end
 end
 
