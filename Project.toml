@@ -1,7 +1,7 @@
 name = "MetricLearn"
 uuid = "57446585-ea28-4a14-bde4-786d1d5a989e"
 version = "0.1.0"
-authors = ["Elhabib Touisse"]
+authors = ["Elhabib TOUISSE"]
 
 [deps]
 Distances = "b4f34e82-e78d-54a5-968a-f98e89d6e8f7"
