@@ -340,4 +340,125 @@ using MetricLearn
         @test acc_py >= 0.85
         @test acc_jl > acc_euc
     end
+
+    @testset "NCA differential parity against metric_learn.NCA" begin
+        function eval_nca_obj(L::Matrix{Float64}, X::Matrix{Float64}, y::Vector{Int})
+            Xc = MetricLearn._center_matrix(X, Float64)
+            class_ids, _ = MetricLearn._encode_labels(y)
+            ws = MetricLearn._NCAWorkspace(Xc, class_ids, size(L, 1))
+            return -ws(1.0, nothing, L)
+        end
+
+        function assert_nca_parity(
+            X_jl::Matrix{Float64},
+            X_test_jl::Matrix{Float64},
+            y_jl::Vector{Int},
+            L0_jl::Matrix{Float64};
+            max_iter::Int=500,
+            tol::Float64=1e-9,
+            check_matrix_parity::Bool=true,
+            rtol_M::Float64=1e-4,
+            atol_M::Float64=1e-4,
+        )
+            r, d = size(L0_jl)
+            X_py = np.ascontiguousarray(permutedims(X_jl))
+            X_test_py = np.ascontiguousarray(permutedims(X_test_jl))
+            y_py = np.asarray(y_jl, dtype=np.int64)
+            L0_py = np.ascontiguousarray(L0_jl)
+
+            model_jl = fit(
+                NCA(; n_components=r, init=L0_jl, max_iter=max_iter, tol=tol),
+                X_jl,
+                y_jl,
+            )
+            model_py = ml.NCA(; n_components=r, init=L0_py, max_iter=max_iter, tol=tol)
+            model_py.fit(X_py, y_py)
+
+            L_jl = components(model_jl)
+            L_py = pyconvert(Matrix{Float64}, model_py.components_)
+            @test size(L_jl) == size(L_py)
+
+            # Compare NCA objective f(L) evaluated by the exact same formula on L_jl and L_py
+            f_jl = eval_nca_obj(L_jl, X_jl, y_jl)
+            f_py = eval_nca_obj(L_py, X_jl, y_jl)
+            @test isapprox(model_jl.objective, f_jl; rtol=1e-12, atol=1e-12)
+            # Julia objective must match Python (or exceed it if Optim finds a better basin)
+            @test f_jl >= f_py - 1e-4
+
+            if check_matrix_parity && isapprox(f_jl, f_py; rtol=1e-6, atol=1e-6)
+                M_jl = Matrix(mahalanobis_matrix(model_jl))
+                M_py = pyconvert(Matrix{Float64}, model_py.get_mahalanobis_matrix())
+                @test isapprox(M_jl, M_py; rtol=rtol_M, atol=atol_M)
+
+                D_jl = pairwise_distance(model_jl, X_test_jl)
+                Z_test_py = model_py.transform(X_test_py)
+                D_py = pyconvert(
+                    Matrix{Float64},
+                    scipy_dist.cdist(Z_test_py, Z_test_py, metric="euclidean"),
+                )
+                @test isapprox(D_jl, D_py; rtol=rtol_M, atol=atol_M)
+            end
+        end
+
+        # 1. Strict finite-interior-optimum parity (where 0 < ‖L*‖ < ∞ is unique up to O(r))
+        #    Two clusters + coincident opposite-label pairs create a smooth finite interior maximum,
+        #    allowing direct verification of BOTH f(L) AND M = L' * L (invariant to orthogonal Q*L).
+        fin_rng = MersenneTwister(42)
+        X_base = hcat(
+            randn(fin_rng, 3, 8) .* 0.6 .+ [-1.5, 0.0, 0.0],
+            randn(fin_rng, 3, 8) .* 0.6 .+ [ 1.5, 0.0, 0.0],
+        )
+        y_base = vcat(fill(1, 8), fill(2, 8))
+        X_fin = hcat(
+            X_base,
+            [-1.0, 0.2, 0.0], [-1.0, 0.2, 0.0],
+            [ 1.0, -0.2, 0.0], [ 1.0, -0.2, 0.0],
+        )
+        y_fin = vcat(y_base, [1, 2, 1, 2])
+        X_fin_test = randn(fin_rng, 3, 10)
+
+        @testset "Finite interior optimum: full-rank (r = d) parity on f(L), M, and distances" begin
+            L0_full = 0.3 .* Matrix{Float64}(I, 3, 3)
+            assert_nca_parity(
+                X_fin, X_fin_test, y_fin, L0_full;
+                max_iter=500, tol=1e-10, check_matrix_parity=true, rtol_M=1e-4, atol_M=1e-4,
+            )
+        end
+
+        @testset "Finite interior optimum: low-rank (n_components = 2) parity on f(L), M, and distances" begin
+            L0_low = 0.3 .* [1.0 0.0 0.0; 0.0 1.0 0.0]
+            assert_nca_parity(
+                X_fin, X_fin_test, y_fin, L0_low;
+                max_iter=500, tol=1e-10, check_matrix_parity=true, rtol_M=1e-4, atol_M=1e-4,
+            )
+        end
+
+        # 2. Separable 3-class Gaussian problem: compare objective quality from identical init = L0
+        nca_rng = MersenneTwister(7070)
+        d, n_per = 4, 15
+        n = 3 * n_per
+        y = vcat(fill(1, n_per), fill(2, n_per), fill(3, n_per))
+        centers = [
+            -1.0  1.0  0.0;
+            -0.6 -0.6  1.1;
+             0.0  0.0  0.0;
+             0.0  0.0  0.0
+        ]
+        X = Matrix{Float64}(undef, d, n)
+        for j in 1:n
+            c = y[j]
+            for i in 1:d
+                X[i, j] = centers[i, c] + (i <= 2 ? 0.9 : 1.5) * randn(nca_rng)
+            end
+        end
+        X_test = randn(nca_rng, d, 10)
+
+        @testset "Separable 3-class full-rank NCA objective parity" begin
+            L0_full = 0.25 .* Matrix{Float64}(I, d, d)
+            assert_nca_parity(
+                X, X_test, y, L0_full;
+                max_iter=500, tol=1e-9, check_matrix_parity=false,
+            )
+        end
+    end
 end

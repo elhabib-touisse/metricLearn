@@ -1,10 +1,11 @@
 module MetricLearn
 
-using LinearAlgebra: LinearAlgebra, BLAS, Symmetric, dot, eigen, eigvals, mul!, svd!
+using LinearAlgebra: LinearAlgebra, BLAS, Symmetric, dot, eigen, eigvals, mul!, rmul!, svd, svd!
 using Statistics: Statistics
 using Random: Random, AbstractRNG
 using Distances: Distances, Euclidean, Mahalanobis, SqMahalanobis
 using StatsAPI: StatsAPI, fit
+using Optim: Optim
 
 export AbstractMetricLearner,
     AbstractMetricModel,
@@ -14,6 +15,8 @@ export AbstractMetricLearner,
     CovarianceModel,
     ITML,
     ITMLModel,
+    NCA,
+    NCAModel,
     fit,
     components,
     mahalanobis_matrix,
@@ -33,5 +36,6 @@ include("api.jl")
 include("constraints.jl")
 include("algorithms/covariance.jl")
 include("algorithms/itml.jl")
+include("algorithms/nca.jl")
 
 end # module MetricLearn

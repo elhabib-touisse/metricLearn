@@ -5,6 +5,7 @@ using MetricLearn
     include("test_psd.jl")
     include("test_covariance.jl")
     include("test_itml.jl")
+    include("test_nca.jl")
     include("test_python_parity.jl")
     include("test_quality.jl")
 end
