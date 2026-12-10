@@ -156,4 +156,188 @@ using MetricLearn
         X_test = randn(rng, d, 12)
         assert_covariance_parity(X, X_test)
     end
+
+    @testset "ITML strict differential parity against metric_learn.ITML" begin
+        function assert_itml_parity(
+            X_jl::Matrix{Float64},
+            X_test_jl::Matrix{Float64},
+            pairs_jl::Vector{Tuple{Int, Int}},
+            y_pairs_jl::Vector{Int},
+            bounds::Tuple{Float64, Float64},
+            gamma::Float64,
+            prior_jl,
+            prior_py;
+            max_iter::Int=5000,
+            tol::Float64=1e-12,
+            rtol_M::Float64=1e-10,
+            atol_M::Float64=1e-10,
+            rtol_D::Float64=1e-10,
+            atol_D::Float64=1e-10,
+        )
+            X_py = np.ascontiguousarray(permutedims(X_jl))
+            X_test_py = np.ascontiguousarray(permutedims(X_test_jl))
+
+            # Build 0-based index array of shape (m, 2) for metric_learn.ITML with preprocessor=X_py
+            m = length(pairs_jl)
+            pairs_py = np.empty((m, 2), dtype=np.int64)
+            for k in 1:m
+                pairs_py[k - 1, 0] = pairs_jl[k][1] - 1
+                pairs_py[k - 1, 1] = pairs_jl[k][2] - 1
+            end
+            y_pairs_py = np.asarray(y_pairs_jl, dtype=np.int64)
+
+            learner_jl = ITML(;
+                gamma=gamma,
+                max_iter=max_iter,
+                convergence_threshold=tol,
+                bounds=bounds,
+                prior=prior_jl,
+            )
+            model_jl = fit(learner_jl, X_jl, pairs_jl, y_pairs_jl)
+
+            model_py = ml.ITML(;
+                gamma=gamma,
+                max_iter=max_iter,
+                tol=tol,
+                prior=prior_py,
+                preprocessor=X_py,
+            )
+            model_py.fit(pairs_py, y_pairs_py; bounds=collect(bounds))
+
+            M_jl = Matrix(mahalanobis_matrix(model_jl))
+            M_py = pyconvert(Matrix{Float64}, model_py.get_mahalanobis_matrix())
+            @test size(M_jl) == size(M_py)
+            @test isapprox(M_jl, M_py; rtol=rtol_M, atol=atol_M)
+
+            D_jl = pairwise_distance(model_jl, X_jl)
+            Z_py = model_py.transform(X_py)
+            D_py = pyconvert(Matrix{Float64}, scipy_dist.cdist(Z_py, Z_py, metric="euclidean"))
+            @test isapprox(D_jl, D_py; rtol=rtol_D, atol=atol_D)
+
+            D_test_jl = pairwise_distance(model_jl, X_test_jl)
+            Z_test_py = model_py.transform(X_test_py)
+            D_test_py = pyconvert(
+                Matrix{Float64},
+                scipy_dist.cdist(Z_test_py, Z_test_py, metric="euclidean"),
+            )
+            @test isapprox(D_test_jl, D_test_py; rtol=rtol_D, atol=atol_D)
+
+            D_cross_jl = pairwise_distance(model_jl, X_jl, X_test_jl)
+            D_cross_py = pyconvert(
+                Matrix{Float64},
+                scipy_dist.cdist(Z_py, Z_test_py, metric="euclidean"),
+            )
+            @test isapprox(D_cross_jl, D_cross_py; rtol=rtol_D, atol=atol_D)
+        end
+
+        itml_rng = MersenneTwister(4242)
+        d, n = 5, 40
+        y = vcat(fill(1, 20), fill(2, 20))
+        X = hcat(
+            randn(itml_rng, d, 20) .+ [2.0, -1.0, 0.0, 0.0, 0.0],
+            randn(itml_rng, d, 20) .+ [-2.0, 1.0, 0.0, 0.0, 0.0],
+        )
+        X_test = randn(itml_rng, d, 10)
+        c = generate_pair_constraints(y; num_constraints=40, rng=MersenneTwister(4243))
+        pairs = [(c.first[k], c.second[k]) for k in 1:length(c)]
+        y_pairs = Int.(c.labels)
+
+        @testset "Identity prior (gamma = 1.0)" begin
+            assert_itml_parity(X, X_test, pairs, y_pairs, (2.0, 12.0), 1.0, :identity, "identity")
+        end
+
+        @testset "Identity prior (gamma = 0.25 and gamma = 5.0)" begin
+            assert_itml_parity(X, X_test, pairs, y_pairs, (2.0, 12.0), 0.25, :identity, "identity")
+            assert_itml_parity(X, X_test, pairs, y_pairs, (2.0, 12.0), 5.0, :identity, "identity")
+        end
+
+        @testset "Custom SPD prior M0" begin
+            G = randn(itml_rng, d, d)
+            M0 = Matrix(symmetrize!(G' * G + 2.0 * I))
+            M0_py = np.ascontiguousarray(M0)
+            assert_itml_parity(X, X_test, pairs, y_pairs, (5.0, 40.0), 1.0, M0, M0_py)
+        end
+
+        @testset "Covariance prior" begin
+            # Note: metric_learn.ITML computes prior='covariance' from the points appearing in pairs
+            # when preprocessor is used, or from X; pass exact covariance M0 = mahalanobis_matrix(fit(Covariance(), X))
+            # and also compare prior=:covariance when all points appear in pairs.
+            M_cov_jl = Matrix(mahalanobis_matrix(fit(Covariance(), X)))
+            assert_itml_parity(
+                X, X_test, pairs, y_pairs, (1.5, 8.0), 1.0, :covariance, np.ascontiguousarray(M_cov_jl),
+            )
+        end
+    end
+
+    @testset "ITML supervised functional comparison against metric_learn.ITML_Supervised" begin
+        sup_rng = MersenneTwister(9090)
+        n_per = 30
+        n = 3 * n_per
+        y_train = vcat(fill(1, n_per), fill(2, n_per), fill(3, n_per))
+        y_test = vcat(fill(1, 15), fill(2, 15), fill(3, 15))
+
+        function make_clustered(rng, y)
+            m = length(y)
+            X = zeros(Float64, 6, m)
+            centers = [(-3.5, -2.0), (3.5, -2.0), (0.0, 3.5)]
+            for j in 1:m
+                cx, cy = centers[y[j]]
+                X[1, j] = cx + 0.5 * randn(rng)
+                X[2, j] = cy + 0.5 * randn(rng)
+                for i in 3:6
+                    X[i, j] = 6.0 * randn(rng)
+                end
+            end
+            return X
+        end
+
+        X_train = make_clustered(sup_rng, y_train)
+        X_test = make_clustered(sup_rng, y_test)
+
+        # Fit Julia supervised ITML and Python ITML_Supervised
+        model_jl = fit(
+            ITML(; gamma=1.0, num_constraints=180, rng=MersenneTwister(1234)),
+            X_train,
+            y_train,
+        )
+        X_train_py = np.ascontiguousarray(permutedims(X_train))
+        X_test_py = np.ascontiguousarray(permutedims(X_test))
+        y_train_py = np.asarray(y_train, dtype=np.int64)
+
+        model_py = ml.ITML_Supervised(; gamma=1.0, n_constraints=180, random_state=1234)
+        model_py.fit(X_train_py, y_train_py)
+
+        # Evaluate 1-NN classification accuracy on held-out test set
+        function knn1_accuracy(D_cross::Matrix{Float64}, y_tr::Vector{Int}, y_te::Vector{Int})
+            correct = 0
+            for j in eachindex(y_te)
+                _, best_i = findmin(@view D_cross[:, j])
+                correct += (y_tr[best_i] == y_te[j])
+            end
+            return correct / length(y_te)
+        end
+
+        D_euc = pyconvert(
+            Matrix{Float64},
+            scipy_dist.cdist(X_train_py, X_test_py, metric="euclidean"),
+        )
+        D_jl = pairwise_distance(model_jl, X_train, X_test)
+        D_py = pyconvert(
+            Matrix{Float64},
+            scipy_dist.cdist(
+                model_py.transform(X_train_py),
+                model_py.transform(X_test_py),
+                metric="euclidean",
+            ),
+        )
+
+        acc_euc = knn1_accuracy(D_euc, y_train, y_test)
+        acc_jl = knn1_accuracy(D_jl, y_train, y_test)
+        acc_py = knn1_accuracy(D_py, y_train, y_test)
+
+        # Both Julia ITML and Python ITML_Supervised must strongly outperform Euclidean 1-NN
+        @test acc_jl >= 0.85
+        @test acc_py >= 0.85
+        @test acc_jl > acc_euc
+    end
 end

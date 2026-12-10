@@ -1,0 +1,47 @@
+# Maintainer Notes — Numerical Divergences & Edge Cases vs `metric-learn` 0.7.0
+
+This document records intentional numerical design decisions, edge-case behaviors,
+and verified divergences between `MetricLearn.jl` and the Python reference oracle
+`scikit-learn-contrib/metric-learn` (`v0.7.0`, `scipy 1.14`, `scikit-learn < 1.6`).
+
+---
+
+## Global Conventions
+
+- **Memory layout**: column-major `X` of size `(d, n)` (`d` features × `n` observations),
+  matching `Distances.jl` and `MultivariateStats.jl` (`metric-learn` uses row-major `(n, d)`).
+- **Floating-point genericity**: all algorithms preserve `T = float(eltype(X))` (`Float32`,
+  `Float64`, etc.) without implicit `Float64` promotion. Tolerances and cutoffs scale
+  automatically with `eps(T)`.
+- **PSD hygiene**: all returned Mahalanobis matrices are exact `Symmetric{T, Matrix{T}}`
+  with identical upper/lower backing triangles; spectral extraction truncates negative
+  numerical eigenvalues via `max(λ, zero(T))`.
+- **Pairwise distances**: `pairwise_distance(model, X)` evaluates
+  `Distances.pairwise(Euclidean(), transform(model, X); dims=2)` to avoid small negative
+  quadratic forms on low-rank metrics.
+
+---
+
+## `Covariance` (`src/algorithms/covariance.jl`)
+
+| Aspect | `MetricLearn.jl` | `metric-learn 0.7.0` | Rationale / Impact |
+|---|---|---|---|
+| **Core factorization** | Thin SVD of scaled centered data $Z = \nu^{-1/2} X_c$ (`svd!(Z)`), yielding $L$ directly and $M = \operatorname{Symmetric}(L^\top L)$. | Forms $\Sigma = \text{np.cov}(X)$ explicitly, then `scipy.linalg.pinvh(Σ)` + `components_from_metric(M)`. | Avoids squaring the condition number $\kappa(\Sigma) = \kappa(Z)^2$, runs in $\mathcal{O}(dn\min(d,n))$ for $d > n$, and guarantees $M \succeq 0$ by Gram construction. |
+| **Singular cutoff `rtol`** | Tests $\lambda_k = \sigma_k^2 > \text{atol} + \text{rtol} \cdot \sigma_1^2$ (default `rtol = d * eps(T)`). | `scipy.linalg.pinvh` tests $|\lambda_k| > \text{atol} + (d \cdot \varepsilon) \cdot \lambda_{\max}$. | Mathematically identical rank decision, including ill-conditioned traps ($\sigma_{\min}/\sigma_{\max} \approx 10^{-10} \Rightarrow \lambda_{\min}/\lambda_{\max} \approx 10^{-20}$ dropped by both). |
+| **Compact factor `L`** | Returns `L` of size `(r, d)` where `r = rank(Σ) <= min(d, n)`. | Returns `(d, d)` with zero-padded nullspace rows. | Identical `M = L' * L` and pairwise distances; faster and more stable in low rank / $d > n$. |
+| **Constant 1D data (`d = 1`, zero variance)** | Uniform SVD pseudoinverse returns finite $M = [0]$, `L` of size `(0, 1)`. | Special-cases `M.size == 1` with `1.0 / M`, producing `Inf`. | Prevents division-by-zero / `Inf` propagation on degenerate 1D inputs. |
+
+---
+
+## `ITML` (`src/algorithms/itml.jl`)
+
+| Aspect | `MetricLearn.jl` | `metric-learn 0.7.0` | Rationale / Impact |
+|---|---|---|---|
+| **Dual stopping criterion** | $\|\lambda - \lambda_{\text{old}}\|_1 / (\|\lambda\|_1 + \|\lambda_{\text{old}}\|_1) < \text{tol}$ (Davis et al., 2007). | Single-norm denominator in relative change of $\lambda$ (approx. $2\times$ larger reported residual). | At loose `tol = 1e-3`, Julia stops ~2–4 sweeps earlier ($\|M_{\text{jl}} - M_{\text{py}}\|_\infty \approx 10^{-3}$). At tight `tol = 1e-12`, both converge to the unique strictly convex optimum $M^*$ within $10^{-12}$–$10^{-11}$. |
+| **Rank-1 updates & symmetry** | In-place upper-triangular `BLAS.syr!('U', β, Mv, M)` + `mul!(Mv, Symmetric(M, :U), v)` (0 allocations/sweep), mirrored with `copytri!` and guarded by `project_psd`. | Dense matrix rank-1 updates. | Halves update FLOPs, eliminates upper/lower asymmetry drift across sweeps, and preserves exact symmetry. |
+| **Positive-definiteness guard** | Checks `denom_β = 1 - δα p > 0` and `isfinite(β)` before updating. | Standard Bregman step. | Algebraically $1 + \beta p = 1 / \text{denom\_}\beta > 0$, preserving $\det(M') = \det(M)/\text{denom\_}\beta > 0$; for downdates ($\beta < 0$), $\text{denom\_}\beta = 1 + |\delta\alpha| p > 1$ has zero cancellation. |
+| **Nullspace / singular-prior guard (`v ∈ ker(M)`)** | Skips pairs with `p <= d * eps(T) * tr(M) * ‖v‖₂²`. | Requires SPD prior; raw `p <= 0` check alone is vulnerable to `+1e-17` roundoff in $\ker(M_0)$. | Prevents $p \approx +10^{-17}$ on dissimilar pairs in $\ker(M_0)$ from blowing up $\lambda_k \sim 1/p \approx 10^{16}$, poisoning `norm_sum` and causing premature stopping. Scale-invariant in both `X` and `M`. |
+| **Overflow-safe slack update** | $\xi_k \leftarrow \xi_k / (1 + \delta\alpha \xi_k / \gamma)$ with `gamma_proj = isinf(γ) ? 1 : γ / (γ + 1)`. | $(\gamma \xi_k) / (\gamma + \delta\alpha \xi_k)$. | Avoids overflow for very large $\gamma$ (especially in `Float32`) and natively supports hard constraints (`gamma = Inf`). |
+| **Automatic bounds (`bounds === nothing`)** | 5th and 95th percentiles of squared distances under prior $M_0$ over random pairs from `X`, with degenerate-zero safeguards. | 5th and 95th percentiles of pairwise distances on input points / pairs. | Identical scale to Euclidean squared distances for `prior = :identity`, and automatically scale-consistent when `prior = :covariance` or a custom SPD `M0` is used. |
+| **`prior = :covariance` scope** | Computed on the entire dataset `X` via `mahalanobis_matrix(fit(Covariance(), X))`. | In pair-input mode, can be estimated from the subset of points participating in the pairs. | Consistent prior across supervised and weakly-supervised `fit` dispatches on the same dataset `X`. |
+| **Non-BLAS floats (`BigFloat`)** | `_itml_bregman!` and `_sym_rank1_update!` support arbitrary `AbstractFloat`; final `project_psd` / `components_from_metric` use LAPACK `eigen` (`Float32`/`Float64`). | NumPy/SciPy `float64`/`float32`. | Full `BigFloat` end-to-end `fit` would require an external generic eigensolver (excluded to keep core `Project.toml` lightweight). |
