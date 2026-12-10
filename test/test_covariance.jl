@@ -81,14 +81,17 @@ function check_metric_invariants(
         end
     end
 
-    # Two-matrix pairwise_distance (verifies exact zero on overlapping identical columns)
+    # Two-matrix pairwise_distance: exact zero on self-cross-distance (bit-identical
+    # L * X1 on both sides) and tight agreement on overlapping X1 vs X2 (where distinct
+    # BLAS gemm column widths N=2 vs N=4 can differ by O(eps(T)) on x86_64 AVX2)
     if n >= 3
         X1 = X[:, 1:2]
         X2 = X[:, 2:min(n, 5)]
+        D11 = @inferred pairwise_distance(model, X1, X1)
+        @test D11[1, 1] == zero(T) && D11[2, 2] == zero(T)
         D12 = @inferred pairwise_distance(model, X1, X2)
         @test D12 isa Matrix{T}
         @test size(D12) == (size(X1, 2), size(X2, 2))
-        @test D12[2, 1] == zero(T)
         @test isapprox(D12, D[1:2, 2:min(n, 5)]; rtol=rtol, atol=atol)
     end
 end
