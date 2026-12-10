@@ -461,4 +461,126 @@ using MetricLearn
             )
         end
     end
+
+    @testset "LMNN differential parity against metric_learn.LMNN" begin
+        function eval_lmnn_obj(
+            L::Matrix{Float64},
+            X::Matrix{Float64},
+            y::Vector{Int},
+            k::Int,
+            μ::Float64,
+        )
+            Xc = MetricLearn._center_matrix(X, Float64)
+            cids, nc = MetricLearn._encode_labels(y)
+            targets = MetricLearn._find_target_neighbors(Xc, cids, nc, k)
+            ws = MetricLearn._LMNNWorkspace(Xc, cids, targets, size(L, 1))
+            val, _ = MetricLearn._lmnn_eval_active!(ws, L, μ, ws.tcount_a, ws.icount_a)
+            return val
+        end
+
+        function assert_lmnn_parity(
+            X_jl::Matrix{Float64},
+            X_test_jl::Matrix{Float64},
+            y_jl::Vector{Int},
+            L0_jl::Matrix{Float64};
+            n_neighbors::Int=3,
+            regularization::Float64=0.5,
+            learn_rate::Float64=1e-5,
+            min_iter::Int=50,
+            max_iter::Int=400,
+            convergence_tol::Float64=1e-6,
+            rtol_obj::Float64=1e-9,
+            rtol_M::Float64=1e-8,
+            atol_M::Float64=1e-8,
+        )
+            r, _ = size(L0_jl)
+            X_py = np.ascontiguousarray(permutedims(X_jl))
+            X_test_py = np.ascontiguousarray(permutedims(X_test_jl))
+            y_py = np.asarray(y_jl, dtype=np.int64)
+            L0_py = np.ascontiguousarray(L0_jl)
+
+            model_jl = fit(
+                LMNN(;
+                    n_neighbors=n_neighbors,
+                    n_components=r,
+                    init=L0_jl,
+                    min_iter=min_iter,
+                    max_iter=max_iter,
+                    learn_rate=learn_rate,
+                    regularization=regularization,
+                    convergence_tol=convergence_tol,
+                ),
+                X_jl,
+                y_jl,
+            )
+            # Note: MetricLearn.LMNN follows Weinberger & Saul (JMLR 2009, Eq. 11):
+            # (1 - μ) * pull + μ * push, whereas metric_learn.LMNN 0.7.0 uses
+            # reg * pull + (1 - reg) * push (identical at 0.5, mapped by reg_py = 1 - μ).
+            model_py = ml.LMNN(;
+                n_neighbors=n_neighbors,
+                n_components=r,
+                init=L0_py,
+                min_iter=min_iter,
+                max_iter=max_iter,
+                learn_rate=learn_rate,
+                regularization=1.0 - regularization,
+                convergence_tol=convergence_tol,
+            )
+            model_py.fit(X_py, y_py)
+
+            L_jl = components(model_jl)
+            L_py = pyconvert(Matrix{Float64}, model_py.components_)
+            @test size(L_jl) == size(L_py)
+
+            obj_jl = eval_lmnn_obj(L_jl, X_jl, y_jl, n_neighbors, regularization)
+            obj_py = eval_lmnn_obj(L_py, X_jl, y_jl, n_neighbors, regularization)
+            @test isapprox(model_jl.objective, obj_jl; rtol=1e-11, atol=1e-11)
+            @test isapprox(obj_jl, obj_py; rtol=rtol_obj, atol=1e-9)
+
+            M_jl = Matrix(mahalanobis_matrix(model_jl))
+            M_py = pyconvert(Matrix{Float64}, model_py.get_mahalanobis_matrix())
+            @test size(M_jl) == size(M_py)
+            @test isapprox(M_jl, M_py; rtol=rtol_M, atol=atol_M)
+
+            D_jl = pairwise_distance(model_jl, X_test_jl)
+            Z_test_py = model_py.transform(X_test_py)
+            D_py = pyconvert(
+                Matrix{Float64},
+                scipy_dist.cdist(Z_test_py, Z_test_py, metric="euclidean"),
+            )
+            @test isapprox(D_jl, D_py; rtol=rtol_M, atol=atol_M)
+        end
+
+        lmnn_rng = MersenneTwister(8080)
+        d, n_per = 4, 15
+        n = 3 * n_per
+        y = vcat(fill(1, n_per), fill(2, n_per), fill(3, n_per))
+        centers = [
+            -1.2  1.2  0.0;
+            -0.8 -0.8  1.4;
+             0.0  0.0  0.0;
+             0.0  0.0  0.0
+        ]
+        X = Matrix{Float64}(undef, d, n)
+        for j in 1:n, i in 1:d
+            X[i, j] = centers[i, y[j]] + (i <= 2 ? 0.8 : 1.5) * randn(lmnn_rng)
+        end
+        X_test = randn(lmnn_rng, d, 10)
+
+        @testset "Full-rank LMNN (regularization = 0.5)" begin
+            L0_full = 0.5 .* Matrix{Float64}(I, d, d)
+            assert_lmnn_parity(X, X_test, y, L0_full; regularization=0.5)
+        end
+
+        @testset "Low-rank LMNN (n_components = 2, regularization = 0.5)" begin
+            L0_low = 0.5 .* [1.0 0.0 0.0 0.0; 0.0 1.0 0.0 0.0]
+            assert_lmnn_parity(X, X_test, y, L0_low; regularization=0.5)
+        end
+
+        @testset "Full-rank LMNN (regularization = 0.2 and 0.8)" begin
+            L0_full = 0.5 .* Matrix{Float64}(I, d, d)
+            assert_lmnn_parity(X, X_test, y, L0_full; regularization=0.2)
+            assert_lmnn_parity(X, X_test, y, L0_full; regularization=0.8, max_iter=800)
+        end
+    end
 end

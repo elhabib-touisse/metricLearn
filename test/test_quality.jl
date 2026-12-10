@@ -74,5 +74,25 @@ end
         G_nca = similar(L0_nca)
         @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) ws_nca(one(T), G_nca, L0_nca)))
         @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) ws_nca(one(T), nothing, L0_nca)))
+
+        # LMNN (fit full-rank, low-rank, custom init, and internal kernels)
+        y_lmnn = repeat(1:3, 10)
+        X_lmnn = randn(rng, T, 5, 30)
+        lmnn_full = LMNN(; n_neighbors=3, init=:auto, max_iter=10, learn_rate=T(1e-5), rng=MersenneTwister(106))
+        lmnn_low = LMNN(; n_neighbors=3, n_components=2, init=:auto, max_iter=10, learn_rate=T(1e-5), rng=MersenneTwister(107))
+        lmnn_custom = LMNN(; n_neighbors=3, init=L0_nca, max_iter=10, learn_rate=T(1e-5))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(lmnn_full, X_lmnn, y_lmnn)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(lmnn_low, X_lmnn, y_lmnn)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) fit(lmnn_custom, X_lmnn, y_lmnn)))
+
+        Xc_lmnn = MetricLearn._center_matrix(X_lmnn, T)
+        cids_lmnn, nc_lmnn = MetricLearn._encode_labels(y_lmnn)
+        targets_lmnn = MetricLearn._find_target_neighbors(Xc_lmnn, cids_lmnn, nc_lmnn, 3)
+        ws_lmnn = MetricLearn._LMNNWorkspace(Xc_lmnn, cids_lmnn, targets_lmnn, 2)
+        L_lmnn = copy(L0_nca)
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_eval_active!(ws_lmnn, L_lmnn, T(0.5), ws_lmnn.tcount_a, ws_lmnn.icount_a)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_recompute_GM!(ws_lmnn, T(0.5), ws_lmnn.tcount_a, ws_lmnn.icount_a)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_update_GM_incremental!(ws_lmnn, T(0.5), ws_lmnn.tcount_a, ws_lmnn.tcount_b, ws_lmnn.icount_a, ws_lmnn.icount_b)))
+        @test isempty(JET.get_reports(JET.@report_opt target_modules=(MetricLearn,) MetricLearn._lmnn_optimize!(L_lmnn, ws_lmnn, T(0.5), T(1e-5), 5, 10, T(1e-3))))
     end
 end

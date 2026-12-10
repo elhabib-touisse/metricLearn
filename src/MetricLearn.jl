@@ -17,6 +17,8 @@ export AbstractMetricLearner,
     ITMLModel,
     NCA,
     NCAModel,
+    LMNN,
+    LMNNModel,
     fit,
     components,
     mahalanobis_matrix,
@@ -34,8 +36,10 @@ export AbstractMetricLearner,
 include("psd.jl")
 include("api.jl")
 include("constraints.jl")
+include("init.jl")
 include("algorithms/covariance.jl")
 include("algorithms/itml.jl")
 include("algorithms/nca.jl")
+include("algorithms/lmnn.jl")
 
 end # module MetricLearn
