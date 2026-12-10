@@ -92,6 +92,16 @@ function _naive_nca_objective(L::AbstractMatrix{Float64}, X::AbstractMatrix{Floa
     return f
 end
 
+function _nca_workspace_allocations(
+    ws::MetricLearn._NCAWorkspace{T},
+    G::Matrix{T},
+    L::Matrix{T},
+) where {T<:AbstractFloat}
+    alloc_fg = @allocated ws(one(T), G, L)
+    alloc_f = @allocated ws(one(T), nothing, L)
+    return alloc_fg, alloc_f
+end
+
 @testset "NCA algorithm" begin
     @testset "Analytical gradient vs FiniteDifferences" begin
         fdm = central_fdm(5, 1)
@@ -197,8 +207,7 @@ end
         ws(one(T), G, L)
         ws(one(T), nothing, L)
 
-        alloc_fg = @allocated ws(one(T), G, L)
-        alloc_f = @allocated ws(one(T), nothing, L)
+        alloc_fg, alloc_f = _nca_workspace_allocations(ws, G, L)
         @test alloc_fg == 0
         @test alloc_f == 0
     end
