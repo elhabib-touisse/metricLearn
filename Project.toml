@@ -14,7 +14,7 @@ StatsAPI = "82ae8749-77ed-4fe6-ae5f-f523153014b0"
 [compat]
 Distances = "0.10"
 LinearAlgebra = "1"
-Optim = "1, 2"
+Optim = "1.9, 2"
 Random = "1"
 Statistics = "1"
 StatsAPI = "1"

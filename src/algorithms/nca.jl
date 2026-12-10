@@ -319,6 +319,10 @@ function (ws::_NCAWorkspace{T})(
     end
 
     # 3. Column-wise log-sum-exp softmax: P[k, i] = p_{i, k} (k != i), P[i, i] = 0
+    # Flush subnormal/underflow exponents (Δ < log(floatmin(T) * n)) directly to 0:
+    # skipped terms are < n * floatmin(T) << eps(T)^2 (zero precision loss) and avoid
+    # IEEE-754 subnormal penalties in exp and subsequent BLAS/loop arithmetic.
+    exp_cutoff = log(floatmin(T) * T(n))
     f_val = zero(T)
     @inbounds for i in 1:n
         m_i = typemax(T)
@@ -335,7 +339,8 @@ function (ws::_NCAWorkspace{T})(
             if k == i
                 P[k, i] = zero(T)
             else
-                e = exp(m_i - D2[k, i])
+                Δ = m_i - D2[k, i]
+                e = Δ < exp_cutoff ? zero(T) : exp(Δ)
                 P[k, i] = e
                 denom += e
             end
@@ -388,6 +393,26 @@ function (ws::_NCAWorkspace{T})(
     end
     return nothing
 end
+
+# Concrete zero-allocation adapters for Optim's exported OnceDifferentiable(f, g!, fg!, x0, F0)
+struct _NCAF{T<:AbstractFloat}
+    ws::_NCAWorkspace{T}
+end
+(a::_NCAF{T})(L::AbstractMatrix{T}) where {T<:AbstractFloat} = a.ws(one(T), nothing, L)::T
+
+struct _NCAG!{T<:AbstractFloat}
+    ws::_NCAWorkspace{T}
+end
+function (a::_NCAG!{T})(G::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T<:AbstractFloat}
+    a.ws(nothing, G, L)
+    return G
+end
+
+struct _NCAFG!{T<:AbstractFloat}
+    ws::_NCAWorkspace{T}
+end
+(a::_NCAFG!{T})(G::AbstractMatrix{T}, L::AbstractMatrix{T}) where {T<:AbstractFloat} =
+    a.ws(one(T), G, L)::T
 
 function _encode_labels(y::AbstractVector)::Tuple{Vector{Int}, Int}
     n = length(y)
@@ -662,6 +687,7 @@ function StatsAPI.fit(
     L0 = _init_nca_matrix(learner.init, Xc, class_ids, n_classes, r, learner.rng)
 
     ws = _NCAWorkspace(Xc, class_ids, r)
+    od = Optim.OnceDifferentiable(_NCAF(ws), _NCAG!(ws), _NCAFG!(ws), L0, zero(T))
     opts = Optim.Options(;
         iterations=learner.max_iter,
         g_abstol=T(learner.tol),
@@ -669,8 +695,8 @@ function StatsAPI.fit(
         x_abstol=zero(T),
     )
 
-    alg = Optim.LBFGS(; alphaguess=Optim.LineSearches.InitialStatic(; scaled=true))
-    res = Optim.optimize(Optim.NLSolversBase.only_fg!(ws), L0, alg, opts)
+    alg = Optim.LBFGS(; alphaguess=Optim.LineSearches.InitialStatic(; alpha=one(T), scaled=true))
+    res = Optim.optimize(od, L0, alg, opts)
     L_opt = Matrix{T}(Optim.minimizer(res))
     obj_val = -T(Optim.minimum(res))
     n_iter = Int(Optim.iterations(res))

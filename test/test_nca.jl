@@ -341,6 +341,48 @@ end
         m_hd = fit(NCA(; n_components=3, init=:auto, max_iter=30), X_hd, y_hd)
         check_nca_invariants(m_hd, X_hd, 3)
 
+        # Explicit init = :lda edge cases:
+        # 1) n_components > C - 1 (both explicit r > C - 1 and full-rank r = d)
+        X_lda = randn(rng, 6, 30)
+        y_lda = repeat(1:3, 10) # C = 3 -> C - 1 = 2
+        for T_lda in (Float64, Float32)
+            XT = T_lda.(X_lda)
+            m_lda_gt = @inferred fit(NCA(; n_components=5, init=:lda, max_iter=25, tol=T_lda(1e-4)), XT, y_lda)
+            @test m_lda_gt isa NCAModel{T_lda}
+            check_nca_invariants(m_lda_gt, XT, 5)
+            m_lda_full = @inferred fit(NCA(; init=:lda, max_iter=25, tol=T_lda(1e-4)), XT, y_lda)
+            @test m_lda_full isa NCAModel{T_lda}
+            check_nca_invariants(m_lda_full, XT, 6)
+        end
+
+        # 2) Singular within-class scatter: d > n AND collinear + constant features
+        m_lda_hd = fit(NCA(; n_components=3, init=:lda, max_iter=25), X_hd, y_hd)
+        check_nca_invariants(m_lda_hd, X_hd, 3)
+
+        X_col_base = randn(rng, 2, 24)
+        X_col = vcat(X_col_base, 2.0 .* X_col_base[1:1, :] .- X_col_base[2:2, :], fill(5.0, 1, 24))
+        y_col = repeat(1:3, 8)
+        m_lda_col = fit(NCA(; n_components=2, init=:lda, max_iter=25), X_col, y_col)
+        check_nca_invariants(m_lda_col, X_col, 2)
+        m_lda_col_full = fit(NCA(; init=:lda, max_iter=25), X_col, y_col)
+        check_nca_invariants(m_lda_col_full, X_col, 4)
+
+        # 3) Zero subnormal floats in ws.P at extreme scales (Float64 and Float32)
+        for T_sub in (Float64, Float32)
+            X_big = T_sub(50.0) .* randn(rng, T_sub, 4, 20)
+            y_big = repeat(1:4, 5)
+            ws_big = MetricLearn._NCAWorkspace(
+                MetricLearn._center_matrix(X_big, T_sub),
+                MetricLearn._encode_labels(y_big)[1],
+                4,
+            )
+            L_big = Matrix{T_sub}(I, 4, 4)
+            G_big = similar(L_big)
+            ws_big(one(T_sub), G_big, L_big)
+            @test count(issubnormal, ws_big.P) == 0
+            @test all(isfinite, G_big)
+        end
+
         # Integer input promotes cleanly to Float64
         X_int = rand(rng, -5:5, 3, 12)
         y_int = repeat(1:3, 4)
