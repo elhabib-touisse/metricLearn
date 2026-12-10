@@ -7,6 +7,32 @@ using StatsAPI
 using FiniteDifferences
 using MetricLearn
 
+function _measure_nca_workspace_allocs(::Type{T}) where {T<:AbstractFloat}
+    rng = MersenneTwister(3001)
+    d, n, r = 6, 30, 3
+    X = randn(rng, T, d, n)
+    y = repeat(1:3, 10)
+    Xc = MetricLearn._center_matrix(X, T)
+    class_ids, _ = MetricLearn._encode_labels(y)
+    ws = MetricLearn._NCAWorkspace(Xc, class_ids, r)
+    L = randn(rng, T, r, d)
+    G = similar(L)
+
+    # Warm up JIT
+    ws(one(T), G, L)
+    ws(one(T), nothing, L)
+
+    alloc_fg = @allocated begin
+        ws(one(T), G, L)
+        nothing
+    end
+    alloc_f = @allocated begin
+        ws(one(T), nothing, L)
+        nothing
+    end
+    return alloc_fg, alloc_f, ws, G, L
+end
+
 function check_nca_invariants(
     model::NCAModel{T},
     X::AbstractMatrix{T},
@@ -183,22 +209,7 @@ end
     end
 
     @testset "Zero allocations in _NCAWorkspace fg! ($T)" for T in (Float64, Float32)
-        rng = MersenneTwister(3001)
-        d, n, r = 6, 30, 3
-        X = randn(rng, T, d, n)
-        y = repeat(1:3, 10)
-        Xc = MetricLearn._center_matrix(X, T)
-        class_ids, _ = MetricLearn._encode_labels(y)
-        ws = MetricLearn._NCAWorkspace(Xc, class_ids, r)
-        L = randn(rng, T, r, d)
-        G = similar(L)
-
-        # Warm up JIT
-        ws(one(T), G, L)
-        ws(one(T), nothing, L)
-
-        alloc_fg = @allocated ws(one(T), G, L)
-        alloc_f = @allocated ws(one(T), nothing, L)
+        alloc_fg, alloc_f, ws, G, L = _measure_nca_workspace_allocs(T)
         @test alloc_fg == 0
         @test alloc_f == 0
 

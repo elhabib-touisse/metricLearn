@@ -81,14 +81,19 @@ function check_metric_invariants(
         end
     end
 
-    # Two-matrix pairwise_distance
+    # Two-matrix pairwise_distance (note: Euclidean() on identical columns via
+    # two-arg Gram formula sqrt(max(‖a‖² + ‖b‖² - 2 a·b, 0)) has O(sqrt(eps(T))*‖a‖)
+    # roundoff at distance 0 in Float32 for large d)
     if n >= 3
         X1 = X[:, 1:2]
         X2 = X[:, 2:min(n, 5)]
         D12 = @inferred pairwise_distance(model, X1, X2)
         @test D12 isa Matrix{T}
         @test size(D12) == (size(X1, 2), size(X2, 2))
-        @test isapprox(D12, D[1:2, 2:min(n, 5)]; rtol=rtol, atol=atol)
+        D_sub = D[1:2, 2:min(n, 5)]
+        atol_d12 = T === Float64 ? atol : max(atol, sqrt(eps(T)) * max(one(T), maximum(D)))
+        @test isapprox(D12 .^ 2, D_sub .^ 2; rtol=rtol, atol=atol * max(one(T), maximum(D)^2))
+        @test isapprox(D12, D_sub; rtol=rtol, atol=atol_d12)
     end
 end
 
@@ -234,6 +239,23 @@ end
         m_n1 = fit(Covariance(; corrected=false), randn(rng, T, 3, 1))
         @test size(components(m_n1)) == (0, 3)
         @test iszero(mahalanobis_matrix(m_n1))
+
+        # Multi-block R-SVD regime (n > 2d with d > 64) vs direct SVD reference
+        d_blk, n_blk = 70, 200
+        X_blk = randn(rng, T, d_blk, n_blk) .+ T(2.5)
+        m_blk = @inferred fit(Covariance(), X_blk)
+        check_metric_invariants(m_blk, X_blk; expected_rank=d_blk)
+        Z_ref = (X_blk .- mean(X_blk; dims=2)) ./ sqrt(T(n_blk - 1))
+        F_ref = svd!(Z_ref)
+        L_ref = (F_ref.U ./ F_ref.S')'
+        M_ref = symmetrize!(L_ref' * L_ref)
+        rtol_blk = T === Float64 ? 1e-11 : 1f-3
+        @test isapprox(mahalanobis_matrix(m_blk), M_ref; rtol=rtol_blk, atol=rtol_blk)
+
+        # Exact boundary n == 2d (direct SVD path)
+        X_bnd = randn(rng, T, 10, 20)
+        m_bnd = @inferred fit(Covariance(), X_bnd)
+        check_metric_invariants(m_bnd, X_bnd; expected_rank=10)
     end
 
     @testset "Integer inputs and non-contiguous matrix views" begin

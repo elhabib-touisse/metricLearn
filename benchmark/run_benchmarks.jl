@@ -71,7 +71,7 @@ function run_all_benchmarks()
             est.fit(X_py)
             pyconvert(Float64, pytime.perf_counter()) - t0
         end
-        push!(rows, BenchRow("`Covariance`", "`n=$n, d=$d`", t64, t32, tpy, "Exact SVD pseudo-inverse"))
+        push!(rows, BenchRow("`Covariance`", "`n=$n, d=$d`", t64, t32, tpy, "Exact R-SVD via compact-WY QR (preserves `κ(X)`)"))
     end
 
     # --------------------------------------------------------------------------
@@ -147,7 +147,8 @@ function run_all_benchmarks()
             est.fit(X_py, y_py)
             pyconvert(Float64, pytime.perf_counter()) - t0
         end
-        push!(rows, BenchRow("`NCA`", "`n=$n, d=$d, r=$r, max_iter=100`", t64, t32, tpy, "L-BFGS (`it`: JL=$it_jl, Py=$it_py), branchless `fg!`"))
+        per_it_sp = @sprintf("%.2f", (tpy / max(it_py, 1)) / (t64 / max(it_jl, 1)))
+        push!(rows, BenchRow("`NCA`", "`n=$n, d=$d, r=$r, max_iter=100`", t64, t32, tpy, "L-BFGS (`it`: JL=$it_jl, Py=$it_py; $(per_it_sp)×/iter), branchless `fg!`"))
     end
 
     # --------------------------------------------------------------------------

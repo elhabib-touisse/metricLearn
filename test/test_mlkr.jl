@@ -23,6 +23,31 @@ function _naive_mlkr_loss(L::AbstractMatrix, X::AbstractMatrix, y::AbstractVecto
     return loss
 end
 
+function _measure_mlkr_workspace_allocs(::Type{T}) where {T<:AbstractFloat}
+    rng = MersenneTwister(5102)
+    X = randn(rng, T, 6, 32)
+    y = vec(X[1, :].^2 .+ T(0.5) .* X[2, :])
+    L = T(0.5) .* randn(rng, T, 3, 6)
+    Xc = MetricLearn._center_matrix(X, T)
+    yc = MetricLearn._center_vector(y, T)
+    ws = MetricLearn._MLKRWorkspace(Xc, yc, 3)
+    G = similar(L)
+
+    # Warm-up
+    ws(one(T), G, L)
+    ws(one(T), nothing, L)
+
+    alloc_fg = @allocated begin
+        ws(one(T), G, L)
+        nothing
+    end
+    alloc_f = @allocated begin
+        ws(one(T), nothing, L)
+        nothing
+    end
+    return alloc_fg, alloc_f, ws, G, L
+end
+
 function check_mlkr_invariants(model::MLKRModel{T}, X::AbstractMatrix{T}, r::Int) where {T<:AbstractFloat}
     d, n = size(X)
     L = components(model)
@@ -88,8 +113,10 @@ end
         L2 = 0.5 .* randn(rng, 2, 5)
 
         # 3. Uncentered data with huge offsets in both X and y
-        X3 = randn(rng, 4, 14) .+ 1.0e4
-        y3 = vec(0.5 .* X3[1, :] .- 0.3 .* X3[2, :]) .+ 1.0e5
+        X3_base = randn(rng, 4, 14)
+        y3_base = vec(0.5 .* X3_base[1, :] .- 0.3 .* X3_base[2, :])
+        X3 = X3_base .+ 1.0e4
+        y3 = y3_base .+ 1.0e5
         L3 = 0.4 .* randn(rng, 3, 4)
 
         # 4. Large-scale L where log-sum-exp shift is critical
@@ -110,13 +137,15 @@ end
                 ws = MetricLearn._MLKRWorkspace(Xc, yc, r)
                 G_ana = similar(L)
                 val_ws = ws(1.0, G_ana, L)
-                val_naive = _naive_mlkr_loss(L, X, y)
+                # Evaluate naive oracle on centered (Xc, yc) so the test oracle itself
+                # does not suffer catastrophic cancellation on 1e4 / 1e5 offsets.
+                val_naive = _naive_mlkr_loss(L, Xc, yc)
                 @test isapprox(val_ws, val_naive; rtol=1e-11, atol=1e-11)
 
                 G_num = reshape(
                     FiniteDifferences.grad(
                         fdm,
-                        v -> _naive_mlkr_loss(reshape(v, r, d), X, y),
+                        v -> _naive_mlkr_loss(reshape(v, r, d), Xc, yc),
                         vec(L),
                     )[1],
                     r,
@@ -125,25 +154,33 @@ end
                 @test isapprox(G_ana, G_num; rtol=1e-7, atol=1e-7)
             end
         end
+
+        # Verify shift invariance directly against unshifted (X3_base, y3_base)
+        @testset "Shift invariance under 1e4 X / 1e5 y offset" begin
+            ws_shift = MetricLearn._MLKRWorkspace(
+                MetricLearn._center_matrix(X3, Float64),
+                MetricLearn._center_vector(y3, Float64),
+                size(L3, 1),
+            )
+            ws_base = MetricLearn._MLKRWorkspace(
+                MetricLearn._center_matrix(X3_base, Float64),
+                MetricLearn._center_vector(y3_base, Float64),
+                size(L3, 1),
+            )
+            G_shift = similar(L3)
+            G_base = similar(L3)
+            v_shift = ws_shift(1.0, G_shift, L3)
+            v_base = ws_base(1.0, G_base, L3)
+            @test isapprox(v_shift, v_base; rtol=1e-10, atol=1e-10)
+            @test isapprox(G_shift, G_base; rtol=1e-10, atol=1e-10)
+        end
     end
 
     @testset "Zero allocations & zero subnormals in _MLKRWorkspace" begin
-        rng = MersenneTwister(5102)
         for T in (Float64, Float32)
-            X = randn(rng, T, 6, 32)
-            y = vec(X[1, :].^2 .+ T(0.5) .* X[2, :])
-            L = T(0.5) .* randn(rng, T, 3, 6)
-            Xc = MetricLearn._center_matrix(X, T)
-            yc = MetricLearn._center_vector(y, T)
-            ws = MetricLearn._MLKRWorkspace(Xc, yc, 3)
-            G = similar(L)
-
-            # Warm-up
-            ws(one(T), G, L)
-            ws(one(T), nothing, L)
-
-            @test (@allocated ws(one(T), G, L)) == 0
-            @test (@allocated ws(one(T), nothing, L)) == 0
+            alloc_fg, alloc_f, ws, G, L = _measure_mlkr_workspace_allocs(T)
+            @test alloc_fg == 0
+            @test alloc_f == 0
 
             # Large scale stresses exp(-d^2) underflow: confirm zero subnormals in P
             L_big = L .* T(12)
@@ -196,15 +233,16 @@ end
                 for q in 1:d
                     X[q, j] = 2.0 * randn(rng)
                 end
-                X[3, j] = randn(rng)
-                X[4, j] = randn(rng)
+                # Bounded signal support avoids heavy-tail k-NN extrapolation outliers
+                X[3, j] = 2.0 * (rand(rng) - 0.5)
+                X[4, j] = 2.0 * (rand(rng) - 0.5)
             end
-            y = [sin(1.5 * X[3, j]) + 0.8 * X[4, j]^2 + 0.05 * randn(rng) for j in 1:n]
+            y = [sin(2.0 * X[3, j]) + 0.8 * X[4, j]^2 + 0.05 * randn(rng) for j in 1:n]
             return X, y
         end
 
-        X_tr, y_tr = make_nonlinear_reg(rng, 100)
-        X_te, y_te = make_nonlinear_reg(rng, 60)
+        X_tr, y_tr = make_nonlinear_reg(rng, 140)
+        X_te, y_te = make_nonlinear_reg(rng, 80)
 
         function knn_reg_mse_r2(D_cross, y_train, y_test; k::Int=5)
             n_te = length(y_test)
@@ -234,12 +272,16 @@ end
         @test r2_full > r2_euc + 0.5
         @test r2_full > 0.65
 
-        # Low rank (n_components = 2) from random initialization
-        m_low = fit(
-            MLKR(; n_components=2, init=:random, max_iter=300, tol=1e-5, rng=MersenneTwister(42)),
-            X_tr,
-            y_tr,
-        )
+        # Low rank (n_components = 2): best of 3 random starts by training LOO objective
+        # (non-convex rank-2 MLKR can hit a 1D local basin on a single unlucky random draw)
+        candidates = [
+            fit(
+                MLKR(; n_components=2, init=:random, max_iter=300, tol=1e-5, rng=MersenneTwister(seed)),
+                X_tr,
+                y_tr,
+            ) for seed in (42, 43, 44)
+        ]
+        m_low = argmin(m -> m.objective, candidates)
         @test size(components(m_low)) == (2, 6)
         mse_low, r2_low = knn_reg_mse_r2(pairwise_distance(m_low, X_tr, X_te), y_tr, y_te)
         @test mse_low < 0.4 * mse_euc

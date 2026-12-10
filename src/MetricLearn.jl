@@ -1,6 +1,6 @@
 module MetricLearn
 
-using LinearAlgebra: LinearAlgebra, BLAS, Symmetric, dot, eigen, eigvals, mul!, qr, rmul!, svd, svd!
+using LinearAlgebra: LinearAlgebra, BLAS, LAPACK, Symmetric, dot, eigen, eigvals, mul!, qr, rmul!, svd, svd!
 using Statistics: Statistics
 using Random: Random, AbstractRNG
 using Distances: Distances, Euclidean, Mahalanobis, SqMahalanobis

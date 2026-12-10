@@ -17,7 +17,7 @@ Idiomatic, high-performance, and numerically stable Mahalanobis distance metric 
 
 | Algorithm | Paradigm | Formulation / Core Idea | Reference |
 |---|---|---|---|
-| `Covariance` | Unsupervised | Pseudo-inverse of sample covariance via thin SVD on centered data (`M = Σ⁺`) | — |
+| `Covariance` | Unsupervised | Pseudo-inverse of sample covariance via exact R-SVD (`LAPACK.geqrt!`) / thin SVD on centered data (`M = Σ⁺`) | — |
 | `ITML` | Weakly supervised (pairs) & supervised | LogDet divergence minimization with slack constraints via cyclic Bregman projections & Sherman–Morrison rank-1 updates | Davis et al., ICML 2007 |
 | `NCA` | Supervised classification | Soft nearest-neighbor leave-one-out accuracy maximization via L-BFGS & BLAS-3 analytical gradient | Goldberger et al., NeurIPS 2004 |
 | `LMNN` | Supervised classification | Pull/push large-margin hinge loss over fixed same-class target neighbors via incremental symmetric `G_M` & bold-driver descent | Weinberger & Saul, JMLR 2009 |
@@ -86,23 +86,28 @@ Post-JIT median `fit` times on Apple M1 (Julia `1.12.5` via `Chairmarks.@be` vs 
 
 | Algorithm | Configuration | Julia `Float64` | Julia `Float32` | Python `metric-learn` (`Float64`) | Speedup (`F64` / `F32`) |
 |---|---|---:|---:|---:|---:|
-| `Covariance` | `n=1000, d=50` | **4.01 ms** | **4.28 ms** | 13.66 ms | **3.40×** / **3.19×** |
-| `ITML` | `n=500, d=30, pairs=500` | **56.94 ms** | **53.96 ms** | 819.13 ms | **14.39×** / **15.18×** |
-| `ITML` | `n=1000, d=100, pairs=1000` | **292.82 ms** | **216.71 ms** | 1855.45 ms | **6.34×** / **8.56×** |
-| `NCA` | `n=300, d=20, r=5, max_iter=100` | **90.03 ms** | **84.51 ms** | 202.43 ms | **2.25×** / **2.40×** |
-| `LMNN` | `n=300, d=20, r=5, k=3, max_iter=200` | **332.35 ms** | **304.18 ms** | 3917.93 ms | **11.79×** / **12.88×** |
-| `LMNN` | `n=600, d=50, r=10, k=3, max_iter=150` | **1268.67 ms** | **997.91 ms** | 13339.71 ms | **10.51×** / **13.37×** |
-| `MLKR` | `n=300, d=20, r=20, max_iter=100` | **272.30 ms** | **239.11 ms** | 438.75 ms | **1.61×** / **1.83×** |
-| `LFDA` | `n=500, d=30, r=10, C=5, k=7` | **1.72 ms** | **1.48 ms** | 5.27 ms | **3.07×** / **3.56×** |
-| `LFDA` | `n=1500, d=50, r=10, C=5, k=7` | **13.41 ms** | **14.51 ms** | 40.76 ms | **3.04×** / **2.81×** |
+| `Covariance` | `n=1000, d=50` | **1.17 ms** | **1.15 ms** | 2.80 ms | **2.39×** / **2.45×** |
+| `Covariance` | `n=5000, d=100` | **13.49 ms** | **8.70 ms** | 10.78 ms | **0.80×** / **1.24×** |
+| `ITML` | `n=500, d=30, pairs=500` | **55.85 ms** | **52.49 ms** | 736.80 ms | **13.19×** / **14.04×** |
+| `ITML` | `n=1000, d=100, pairs=1000` | **233.42 ms** | **169.72 ms** | 2032.15 ms | **8.71×** / **11.97×** |
+| `NCA` | `n=300, d=20, r=5, max_iter=100` | **69.47 ms** | **64.66 ms** | 137.52 ms | **1.98×** / **2.13×** (`1.98×/iter`) |
+| `LMNN` | `n=300, d=20, r=5, k=3, max_iter=200` | **414.65 ms** | **266.36 ms** | 3628.98 ms | **8.75×** / **13.62×** |
+| `LMNN` | `n=600, d=50, r=10, k=3, max_iter=150` | **898.74 ms** | **840.27 ms** | 13506.89 ms | **15.03×** / **16.07×** |
+| `MLKR` | `n=300, d=20, r=20, max_iter=100` | **191.10 ms** | **189.10 ms** | 334.00 ms | **1.75×** / **1.77×** |
+| `LFDA` | `n=500, d=30, r=10, C=5, k=7` | **1.67 ms** | **1.45 ms** | 5.02 ms | **3.01×** / **3.47×** |
+| `LFDA` | `n=1500, d=50, r=10, C=5, k=7` | **15.40 ms** | **11.81 ms** | 34.55 ms | **2.24×** / **2.92×** |
 
-For `n >> d` in `Covariance` (`n=5000, d=100`), `MetricLearn.jl` deliberately computes a thin SVD on the centered `(d, n)` matrix (preserving $\kappa(X)$ rather than squaring it to $\kappa(X)^2$ via `cov(X)`), trading speed on tall matrices for numerical accuracy on ill-conditioned inputs; see [`NOTES.md`](NOTES.md) for details on this and all other documented numerical differences vs `metric-learn 0.7.0`.
+For `Covariance` in the `n > 2d` regime, `MetricLearn.jl` uses an exact R-SVD via blocked compact-WY QR (`LAPACK.geqrt!` without forming $Q$ or $X_c X_c^\top$), achieving parity with `np.cov` + `pinvh` while strictly preserving $\kappa(X)$ instead of squaring it to $\kappa(X)^2$. For `NCA`, `Optim.LBFGS` (Hager–Zhang line search) is `1.63×–1.98×` faster per L-BFGS iteration than SciPy's `L-BFGS-B` (`r = 20`: 86 vs 37 iterations; `r = 5`: 42 vs 42 iterations). See [`NOTES.md`](NOTES.md) for all documented numerical differences vs `metric-learn 0.7.0`.
 
 ## Running Tests
 
 ```bash
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
+
+## Acknowledgments
+
+Code implementation and numerical audits for `MetricLearn.jl` were carried out with assistance from Neon.
 
 ## License & Attribution
 

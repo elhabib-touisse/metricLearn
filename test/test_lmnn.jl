@@ -7,6 +7,43 @@ using StatsAPI
 using FiniteDifferences
 using MetricLearn
 
+function _measure_lmnn_kernel_allocs(::Type{T}) where {T<:AbstractFloat}
+    rng = MersenneTwister(4009)
+    d, n, r, k = 5, 30, 3, 3
+    X = randn(rng, T, d, n)
+    y = repeat(1:3, 10)
+    class_ids, n_classes = MetricLearn._encode_labels(y)
+    Xc = MetricLearn._center_matrix(X, T)
+    targets = MetricLearn._find_target_neighbors(Xc, class_ids, n_classes, k)
+    ws = MetricLearn._LMNNWorkspace(Xc, class_ids, targets, r)
+    L = randn(rng, T, r, d)
+    μ = T(0.5)
+
+    # Warm up JIT
+    MetricLearn._lmnn_eval_active!(ws, L, μ, ws.tcount_a, ws.icount_a)
+    MetricLearn._lmnn_recompute_GM!(ws, μ, ws.tcount_a, ws.icount_a)
+    MetricLearn._lmnn_eval_active!(ws, L .* T(1.05), μ, ws.tcount_b, ws.icount_b)
+    MetricLearn._lmnn_update_GM_incremental!(
+        ws, μ, ws.tcount_a, ws.tcount_b, ws.icount_a, ws.icount_b,
+    )
+
+    a_eval = @allocated begin
+        MetricLearn._lmnn_eval_active!(ws, L, μ, ws.tcount_a, ws.icount_a)
+        nothing
+    end
+    a_recomp = @allocated begin
+        MetricLearn._lmnn_recompute_GM!(ws, μ, ws.tcount_a, ws.icount_a)
+        nothing
+    end
+    a_inc = @allocated begin
+        MetricLearn._lmnn_update_GM_incremental!(
+            ws, μ, ws.tcount_a, ws.tcount_b, ws.icount_a, ws.icount_b,
+        )
+        nothing
+    end
+    return a_eval, a_recomp, a_inc
+end
+
 function check_lmnn_invariants(
     model::LMNNModel{T},
     X::AbstractMatrix{T},
@@ -214,28 +251,7 @@ end
     end
 
     @testset "Zero allocations in hot-loop kernels ($T)" for T in (Float64, Float32)
-        rng = MersenneTwister(4009)
-        d, n, r, k = 5, 30, 3, 3
-        X = randn(rng, T, d, n)
-        y = repeat(1:3, 10)
-        class_ids, n_classes = MetricLearn._encode_labels(y)
-        Xc = MetricLearn._center_matrix(X, T)
-        targets = MetricLearn._find_target_neighbors(Xc, class_ids, n_classes, k)
-        ws = MetricLearn._LMNNWorkspace(Xc, class_ids, targets, r)
-        L = randn(rng, T, r, d)
-        μ = T(0.5)
-
-        # Warm up JIT
-        MetricLearn._lmnn_eval_active!(ws, L, μ, ws.tcount_a, ws.icount_a)
-        MetricLearn._lmnn_recompute_GM!(ws, μ, ws.tcount_a, ws.icount_a)
-        MetricLearn._lmnn_eval_active!(ws, L .* T(1.05), μ, ws.tcount_b, ws.icount_b)
-        MetricLearn._lmnn_update_GM_incremental!(ws, μ, ws.tcount_a, ws.tcount_b, ws.icount_a, ws.icount_b)
-
-        a_eval = @allocated MetricLearn._lmnn_eval_active!(ws, L, μ, ws.tcount_a, ws.icount_a)
-        a_recomp = @allocated MetricLearn._lmnn_recompute_GM!(ws, μ, ws.tcount_a, ws.icount_a)
-        a_inc = @allocated MetricLearn._lmnn_update_GM_incremental!(
-            ws, μ, ws.tcount_a, ws.tcount_b, ws.icount_a, ws.icount_b,
-        )
+        a_eval, a_recomp, a_inc = _measure_lmnn_kernel_allocs(T)
         @test a_eval == 0
         @test a_recomp == 0
         @test a_inc == 0

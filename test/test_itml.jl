@@ -6,6 +6,34 @@ using Distances
 using StatsAPI
 using MetricLearn
 
+function _measure_itml_sweep_allocs(::Type{T}) where {T<:AbstractFloat}
+    rng = MersenneTwister(404)
+    d, n = 6, 30
+    X = randn(rng, T, d, n)
+    y = repeat(1:3, 10)
+    c = generate_pair_constraints(y; num_constraints=40, rng=MersenneTwister(405))
+
+    M = Matrix{T}(I, d, d)
+    M_sym = Symmetric(M, :U)
+    λ = zeros(T, length(c))
+    ξ = [lbl > Int8(0) ? T(1.0) : T(8.0) for lbl in c.labels]
+    v = Vector{T}(undef, d)
+    Mv = Vector{T}(undef, d)
+    gamma_proj = T(0.5)
+    inv_gamma = one(T)
+
+    # Warm-up JIT
+    MetricLearn._itml_bregman_sweep!(
+        M, M_sym, X, c.first, c.second, c.labels, λ, ξ, v, Mv, gamma_proj, inv_gamma,
+    )
+    return @allocated begin
+        MetricLearn._itml_bregman_sweep!(
+            M, M_sym, X, c.first, c.second, c.labels, λ, ξ, v, Mv, gamma_proj, inv_gamma,
+        )
+        nothing
+    end
+end
+
 function check_itml_invariants(
     model::ITMLModel{T},
     X::AbstractMatrix{T},
@@ -298,29 +326,7 @@ end
     end
 
     @testset "Zero allocations in inner Bregman sweep ($T)" for T in (Float64, Float32)
-        rng = MersenneTwister(404)
-        d, n = 6, 30
-        X = randn(rng, T, d, n)
-        y = repeat(1:3, 10)
-        c = generate_pair_constraints(y; num_constraints=40, rng=MersenneTwister(405))
-
-        M = Matrix{T}(I, d, d)
-        M_sym = Symmetric(M, :U)
-        λ = zeros(T, length(c))
-        ξ = [lbl > Int8(0) ? T(1.0) : T(8.0) for lbl in c.labels]
-        v = Vector{T}(undef, d)
-        Mv = Vector{T}(undef, d)
-        gamma_proj = T(0.5)
-        inv_gamma = one(T)
-
-        # Warm-up JIT
-        MetricLearn._itml_bregman_sweep!(
-            M, M_sym, X, c.first, c.second, c.labels, λ, ξ, v, Mv, gamma_proj, inv_gamma,
-        )
-        allocs = @allocated MetricLearn._itml_bregman_sweep!(
-            M, M_sym, X, c.first, c.second, c.labels, λ, ξ, v, Mv, gamma_proj, inv_gamma,
-        )
-        @test allocs == 0
+        @test _measure_itml_sweep_allocs(T) == 0
     end
 
     @testset "Edge cases: gamma extremes, priors, duplicate points, d > n, BigFloat" begin

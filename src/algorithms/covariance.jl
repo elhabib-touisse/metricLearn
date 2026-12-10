@@ -46,12 +46,22 @@ where ``\\tau = \\text{atol} + \\text{rtol} \\cdot s_1^2`` with defaults
   Journal of Machine Learning Research, 21(138), 1–6.
 
 # Numerical Divergences from `metric-learn` (Python)
-1. **Direct thin SVD of centered data instead of `scipy.linalg.pinvh(np.cov(X, rowvar=False))`**:
+1. **Direct thin SVD / R-SVD of centered data instead of `scipy.linalg.pinvh(np.cov(X, rowvar=False))`**:
    Forming ``\\Sigma = Z Z^{\\top}`` explicitly squares the condition number
-   ``\\kappa(\\Sigma) = \\kappa(Z)^2``. Computing the thin SVD of ``Z`` directly avoids
-   squaring the condition number, runs in ``\\mathcal{O}(d n \\min(d, n))`` time in the
-   high-dimensional regime ``d > n``, and guarantees exact positive semidefiniteness
-   via the Gram construction ``M = \\operatorname{Symmetric}(L^{\\top} L)``.
+   ``\\kappa(\\Sigma) = \\kappa(Z)^2``. Instead, `MetricLearn.jl` computes the singular
+   values and left singular vectors of ``Z = \\nu^{-1/2} X_c`` directly without ever
+   forming ``Z Z^{\\top}``:
+   - When ``n > 2d`` (for `Float32`/`Float64`), an exact R-SVD via blocked compact-WY QR
+     factorization (`LAPACK.geqrt!` on ``Z^{\\top} \\in \\mathbb{R}^{n \\times d}``,
+     without forming ``Q``) extracts the ``d \\times d`` triangular factor
+     ``L_{\\text{tri}} = R^{\\top}`` satisfying ``Z Z^{\\top} = L_{\\text{tri}} L_{\\text{tri}}^{\\top}``
+     and ``\\kappa(L_{\\text{tri}}) = \\kappa(Z)``, followed by a ``d \\times d`` SVD
+     `svd!(L_tri)`. This avoids computing the large ``d \\times n`` right singular matrix
+     ``W^{\\top}`` while strictly preserving ``\\kappa(Z)``.
+   - Otherwise (including ``d > n``), `svd!(Z)` runs directly in
+     ``\\mathcal{O}(d n \\min(d, n))`` time.
+   In both regimes, positive semidefiniteness is guaranteed by the Gram construction
+   ``M = \\operatorname{Symmetric}(L^{\\top} L)``.
 2. **Compact low-rank projection `L` of size `(r, d)`**:
    When ``\\Sigma`` is singular (collinear features or ``d > n``), `components(model)`
    returns the compact rank-``r`` factor ``L \\in \\mathbb{R}^{r \\times d}`` rather
@@ -122,6 +132,72 @@ function Base.show(io::IO, model::CovarianceModel{T}) where {T}
     print(io, "CovarianceModel{", T, "}(input_dim=", d, ", rank=", r, ")")
 end
 
+function _covariance_centered_svd(
+    X::AbstractMatrix{<:Real},
+    μ::Vector{T},
+    inv_sqrt_dof::T,
+    ::Type{T},
+)::Tuple{Matrix{T}, Vector{T}} where {T<:LinearAlgebra.BlasReal}
+    d, n = size(X)
+    if n > 2 * d
+        # Exact R-SVD without forming Q or Z * Z':
+        # Factor Z' = Q * R (n × d) via compact-WY blocked QR (LAPACK.geqrt!),
+        # then L_tri = R' (d × d) satisfies Z * Z' = L_tri * L_tri' with κ(L_tri) == κ(Z).
+        Zt = Matrix{T}(undef, n, d)
+        tile = 32
+        @inbounds for jj in 1:tile:n
+            jmax = min(jj + tile - 1, n)
+            for ii in 1:tile:d
+                imax = min(ii + tile - 1, d)
+                for j in jj:jmax
+                    for i in ii:imax
+                        Zt[j, i] = (T(X[i, j]) - μ[i]) * inv_sqrt_dof
+                    end
+                end
+            end
+        end
+
+        nb = min(div(256, sizeof(T)), d)
+        Tmat = Matrix{T}(undef, nb, d)
+        LAPACK.geqrt!(Zt, Tmat)
+
+        L_tri = zeros(T, d, d)
+        @inbounds for j in 1:d
+            for i in 1:j
+                L_tri[j, i] = Zt[i, j]
+            end
+        end
+        F = svd!(L_tri)
+        return F.U, F.S
+    end
+
+    Z = Matrix{T}(undef, d, n)
+    @inbounds for j in 1:n
+        for i in 1:d
+            Z[i, j] = (T(X[i, j]) - μ[i]) * inv_sqrt_dof
+        end
+    end
+    F = svd!(Z)
+    return F.U, F.S
+end
+
+function _covariance_centered_svd(
+    X::AbstractMatrix{<:Real},
+    μ::Vector{T},
+    inv_sqrt_dof::T,
+    ::Type{T},
+)::Tuple{Matrix{T}, Vector{T}} where {T<:AbstractFloat}
+    d, n = size(X)
+    Z = Matrix{T}(undef, d, n)
+    @inbounds for j in 1:n
+        for i in 1:d
+            Z[i, j] = (T(X[i, j]) - μ[i]) * inv_sqrt_dof
+        end
+    end
+    F = svd!(Z)
+    return F.U, F.S
+end
+
 function StatsAPI.fit(learner::Covariance, X::AbstractMatrix{S}) where {S<:Real}
     T = float(S)
     d, n = size(X)
@@ -152,20 +228,10 @@ function StatsAPI.fit(learner::Covariance, X::AbstractMatrix{S}) where {S<:Real}
         μ[i] *= inv_n
     end
 
-    # Scaled centered matrix Z = (X .- μ) / sqrt(dof), so Σ = Z * Z'
+    # Exact thin SVD / R-SVD of scaled centered matrix Z = (X .- μ) / sqrt(dof)
     dof = learner.corrected ? (n - 1) : n
     inv_sqrt_dof = inv(sqrt(T(dof)))
-    Z = Matrix{T}(undef, d, n)
-    @inbounds for j in 1:n
-        for i in 1:d
-            Z[i, j] = (T(X[i, j]) - μ[i]) * inv_sqrt_dof
-        end
-    end
-
-    # Thin SVD of Z avoids squaring the condition number of X_c
-    F = svd!(Z)
-    σ = F.S
-    U = F.U
+    U, σ = _covariance_centered_svd(X, μ, inv_sqrt_dof, T)
 
     λ_max = isempty(σ) ? zero(T) : σ[1]^2
     atol_T = isnothing(learner.atol) ? zero(T) : T(learner.atol)
